@@ -69,6 +69,10 @@ typedef int ucontext_t;   // just to quiet the compiler, mostly
 #include "conflict-signal.h"          /* used on msvc machines */
 #endif
 
+#ifdef __Fuchsia__
+#include "thread_interrupter.h"
+#endif
+
 using std::string;
 
 DEFINE_bool(cpu_profiler_unittest,
@@ -125,9 +129,11 @@ class CpuProfiler {
   int           (*filter_)(void*);
   void*         filter_arg_;
 
+#ifndef __Fuchsia__
   // Opaque token returned by the profile handler. To be used when calling
   // ProfileHandlerUnregisterCallback.
   ProfileHandlerToken* prof_handler_token_;
+#endif
 
   // Sets up a callback to receive SIGPROF interrupt.
   void EnableHandler();
@@ -136,8 +142,12 @@ class CpuProfiler {
   void DisableHandler();
 
   // Signal handler that records the interrupted pc in the profile data.
+#ifdef __Fuchsia__
+  static void prof_handler(zx_handle_t thread, void* cpu_profiler);
+#else
   static void prof_handler(int sig, siginfo_t*, void* signal_ucontext,
                            void* cpu_profiler);
+#endif
 };
 
 // Signal handler that is registered when a user selectable signal
@@ -178,7 +188,11 @@ CpuProfiler CpuProfiler::instance_;
 
 // Initialize profiling: activated if getenv("CPUPROFILE") exists.
 CpuProfiler::CpuProfiler()
-    : prof_handler_token_(NULL) {
+#ifndef __Fuchsia__
+    : prof_handler_token_(NULL)
+#endif
+{
+#ifndef __Fuchsia__
   // TODO(cgd) Move this code *out* of the CpuProfile constructor into a
   // separate object responsible for initialization. With ProfileHandler there
   // is no need to limit the number of profilers.
@@ -188,6 +202,7 @@ CpuProfiler::CpuProfiler()
     }
     return;
   }
+#endif
 
   // We don't enable profiling if setuid -- it's a security risk
 #ifdef HAVE_GETEUID
@@ -214,18 +229,30 @@ CpuProfiler::CpuProfiler()
     }
   } else {
     char fname[PATH_MAX];
+#ifdef __Fuchsia__
+    // TODO: We need to parametrize this
+    sprintf(fname, "/tmp/profiledata_unittest.tmp");
+#else
     if (!GetUniquePathFromEnv("CPUPROFILE", fname)) {
       if (!FLAGS_cpu_profiler_unittest) {
         RAW_LOG(WARNING, "CPU profiler linked but no valid CPUPROFILE environment variable found\n");
       }
       return;
-	}
+    }
+#endif
 
     if (!Start(fname, NULL)) {
       RAW_LOG(FATAL, "Can't turn on cpu profiling for '%s': %s\n",
               fname, strerror(errno));
     }
   }
+
+#ifdef __Fuchsia__
+  ThreadInterrupter::InitOnce(&instance_);
+  // TODO: Parametrize this
+  ThreadInterrupter::SetInterruptPeriod(100 /* msec */);
+  ThreadInterrupter::Startup();
+#endif
 }
 
 bool CpuProfiler::Start(const char* fname, const ProfilerOptions* options) {
@@ -236,6 +263,7 @@ bool CpuProfiler::Start(const char* fname, const ProfilerOptions* options) {
   }
 
   ProfileHandlerState prof_handler_state;
+
   ProfileHandlerGetState(&prof_handler_state);
 
   ProfileData::Options collector_options;
@@ -316,15 +344,23 @@ void CpuProfiler::GetCurrentState(ProfilerState* state) {
 }
 
 void CpuProfiler::EnableHandler() {
+#ifdef __Fuchsia__
+  ThreadInterrupter::RegisterHandler(prof_handler);
+#else
   RAW_CHECK(prof_handler_token_ == NULL, "SIGPROF handler already registered");
   prof_handler_token_ = ProfileHandlerRegisterCallback(prof_handler, this);
   RAW_CHECK(prof_handler_token_ != NULL, "Failed to set up SIGPROF handler");
+#endif
 }
 
 void CpuProfiler::DisableHandler() {
+#ifdef __Fuchsia__
+  ThreadInterrupter::UnregisterHandler();
+#else
   RAW_CHECK(prof_handler_token_ != NULL, "SIGPROF handler is not registered");
   ProfileHandlerUnregisterCallback(prof_handler_token_);
   prof_handler_token_ = NULL;
+#endif
 }
 
 // Signal handler that records the pc in the profile-data structure. We do no
@@ -333,8 +369,13 @@ void CpuProfiler::DisableHandler() {
 // access the data touched by prof_handler() disable this signal handler before
 // accessing the data and therefore cannot execute concurrently with
 // prof_handler().
+#ifdef __Fuchsia__
+void CpuProfiler::prof_handler(zx_handle_t thread, void* cpu_profiler)
+#else
 void CpuProfiler::prof_handler(int sig, siginfo_t*, void* signal_ucontext,
-                               void* cpu_profiler) {
+                               void* cpu_profiler)
+#endif
+{
   CpuProfiler* instance = static_cast<CpuProfiler*>(cpu_profiler);
 
   if (instance->filter_ == NULL ||
@@ -344,7 +385,16 @@ void CpuProfiler::prof_handler(int sig, siginfo_t*, void* signal_ucontext,
     // Under frame-pointer-based unwinding at least on x86, the
     // top-most active routine doesn't show up as a normal frame, but
     // as the "pc" value in the signal handler context.
+#ifdef __Fuchsia__
+    InterruptedThreadState thread_state;
+    if (!ThreadInterrupter::GrabRegisters(thread, &thread_state)) {
+      RAW_LOG(ERROR, "ERNIE: %s: %s: %d: GET PC FAILED!\n", __FILE__, __FUNCTION__, __LINE__);
+      return;
+    }
+    stack[0] = reinterpret_cast<void *>(thread_state.pc);
+#else
     stack[0] = GetPC(*reinterpret_cast<ucontext_t*>(signal_ucontext));
+#endif
 
     // We skip the top three stack trace entries (this function,
     // SignalHandler::SignalHandler and one signal handler frame)
@@ -353,8 +403,13 @@ void CpuProfiler::prof_handler(int sig, siginfo_t*, void* signal_ucontext,
     // "pprof" at analysis time.  Instead of skipping the top frames,
     // we could skip nothing, but that would increase the profile size
     // unnecessarily.
+#ifdef __Fuchsia__
+    void *fp = reinterpret_cast<void *>(thread_state.fp);
+    int depth = GetStackTrace(stack + 1, arraysize(stack) - 1, 1);
+#else
     int depth = GetStackTraceWithContext(stack + 1, arraysize(stack) - 1,
                                          3, signal_ucontext);
+#endif
 
     void **used_stack;
     if (depth > 0 && stack[1] == stack[0]) {
