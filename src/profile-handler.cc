@@ -366,6 +366,7 @@ ProfileHandler::ProfileHandler()
   }
 #endif
 
+#ifndef __Fuchsia__
   // If something else is using the signal handler,
   // assume it has priority over us and stop.
   if (!IsSignalHandlerAvailable()) {
@@ -381,6 +382,7 @@ ProfileHandler::ProfileHandler()
   sa.sa_flags = SA_RESTART | SA_SIGINFO;
   sigemptyset(&sa.sa_mask);
   RAW_CHECK(sigaction(signal_number_, &sa, NULL) == 0, "sigprof (enable)");
+#endif
 }
 
 ProfileHandler::~ProfileHandler() {
@@ -469,11 +471,13 @@ void ProfileHandler::Reset() {
 
 void ProfileHandler::GetState(ProfileHandlerState* state) {
   SpinLockHolder cl(&control_lock_);
+#ifndef __Fuchsia__
   {
     ScopedSignalBlocker block(signal_number_);
     SpinLockHolder sl(&signal_lock_);  // Protects interrupts_.
     state->interrupts = interrupts_;
   }
+#endif
   state->frequency = frequency_;
   state->callback_count = callback_count_;
   state->allowed = allowed_;

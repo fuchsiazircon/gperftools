@@ -51,6 +51,10 @@
 #include "base/logging.h"
 #include "base/sysinfo.h"
 
+#ifdef __Fuchsia__
+#include "garnet/lib/profiler/fuchsia/profiler_log_listener.h"
+#endif
+
 // All of these are initialized in profiledata.h.
 const int ProfileData::kMaxStackDepth;
 const int ProfileData::kAssociativity;
@@ -147,6 +151,11 @@ static void FDWrite(int fd, const char* buf, size_t len) {
 }
 
 static void DumpProcSelfMaps(int fd) {
+#ifdef __Fuchsia__
+  std::string maps = CollectProfilerLog();
+  const char* c_maps = maps.c_str();
+  FDWrite(fd, c_maps, strlen(c_maps));
+#else
   ProcMapsIterator::Buffer iterbuf;
   ProcMapsIterator it(0, &iterbuf);   // 0 means "current pid"
 
@@ -160,6 +169,7 @@ static void DumpProcSelfMaps(int fd) {
                                 0);
     FDWrite(fd, linebuf.buf_, written);
   }
+#endif
 }
 
 void ProfileData::Stop() {
