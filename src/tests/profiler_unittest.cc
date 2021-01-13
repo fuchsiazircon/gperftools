@@ -60,7 +60,7 @@ static void test_other_thread() {
   MutexLock ml(&mutex);
   for (m = 0; m < 1000000; ++m) {          // run millions of times
     for (i = 0; i < g_iters; ++i ) {
-      result ^= i;
+      result = result ^ i;
     }
     snprintf(b, sizeof(b), "other: %d", result);  // get some libc action
   }
@@ -73,7 +73,7 @@ static void test_main_thread() {
   MutexLock ml(&mutex);
   for (m = 0; m < 1000000; ++m) {          // run millions of times
     for (i = 0; i < g_iters; ++i ) {
-      result ^= i;
+      result = result ^ i;
     }
     snprintf(b, sizeof(b), "same: %d", result);  // get some libc action
   }
