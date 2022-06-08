@@ -52,7 +52,7 @@
 #include "base/sysinfo.h"
 
 #ifdef __Fuchsia__
-#include "garnet/lib/profiler/fuchsia/profiler_log_listener.h"
+#include "profiler_log_listener.h"
 #endif
 
 // All of these are initialized in profiledata.h.
